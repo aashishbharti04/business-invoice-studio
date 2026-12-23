@@ -26,6 +26,7 @@ export default function Editor() {
   const [source, setSource] = useState('')
   const [logo, setLogo] = useState<string>() // chosen on this page
   const [read, setRead] = useState(false)
+  const [remember, setRemember] = useState(false)
   const [review, setReview] = useState<string[]>([])
   const [unmatched, setUnmatched] = useState<string[]>([])
   const [many, setMany] = useState<Parsed[]>([])
@@ -39,7 +40,9 @@ export default function Editor() {
     void (async () => {
       const from = editId ?? copyId
       const bill = from ? await db.bills.get(from) : undefined
-      const c = (bill && companies.find((x) => x.id === bill.companyId)) ?? companies.at(-1) ?? blankCompany()
+      const c = bill
+        ? companies.find((x) => x.id === bill.companyId) ?? { ...bill.company, id: undefined }
+        : companies.at(-1) ?? blankCompany()
       setCompany(c)
       if (!bill) { setData(blankDoc(c)); return }
       setSource(bill.source)
@@ -52,10 +55,9 @@ export default function Editor() {
   const number = data?.number
   useEffect(() => {
     let live = true
-    if (!company?.id) setDup(false)
-    else if (number !== undefined) void isDuplicate(company.id, number, editId).then((d) => live && setDup(d))
+    if (company && number !== undefined) void isDuplicate(company, number, editId).then((d) => live && setDup(d))
     return () => { live = false }
-  }, [company?.id, number, editId])
+  }, [company?.id, company?.name, number, editId])
 
   if (!companies || !data || !company) return null
 
@@ -124,7 +126,7 @@ export default function Editor() {
     setBusy(true)
     setError('')
     try {
-      const id = await saveDraft(await saveCompany(company), data, source, editId)
+      const id = await saveDraft(company.id || remember ? await saveCompany(company) : { ...company, name: company.name.trim() }, data, source, editId)
       if (create) {
         await setStatus(id, 'submitted')
         await setStatus(id, 'approved')
@@ -183,6 +185,7 @@ export default function Editor() {
               }} /></label>
               {company.logo && <button onClick={() => setLogo('')}>Remove</button>}
             </div>
+            {!company.id && <label className="check" style={{ margin: '0 0 12px' }}><input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} />Remember my company and logo for next time</label>}
             {read && (
               <div className={`issue ${errors.length ? 'error' : 'passed'}`} role="status">
                 <b>{company.name || 'Your business'} to {data.customerName || 'customer missing'}</b>

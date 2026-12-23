@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
-import { audit, blankCompany, db, nextNumberOf } from '../lib/db'
+import { audit, blankCompany, db, nextNumberOf, removeCompany } from '../lib/db'
 import { readLogo } from '../lib/files'
 import type { Company, TaxMode } from '../lib/types'
 import { CURRENCIES, TAX_MODES } from '../lib/types'
@@ -19,6 +19,7 @@ export default function Companies() {
   const [c, setC] = useState<Company>()
   const [error, setError] = useState('')
   const [text, setText] = useState('')
+  const [removing, setRemoving] = useState<number>()
   const [result, setResult] = useState<{ filled: string[]; review: string[]; unmatched: string[] }>()
   if (!list) return null
   const edit = c ?? (list.length ? undefined : blankCompany())
@@ -102,7 +103,14 @@ export default function Companies() {
       ) : list.map((x) => (
         <div className="card row" key={x.id} style={{ justifyContent: 'space-between' }}>
           <div><b>{x.name}</b><div className="muted">Next number {nextNumberOf(x)} · {x.currency} · {TAX_MODES[x.taxMode]}</div></div>
-          <button onClick={() => setC(x)}>Edit</button></div>
+          {removing === x.id ? (
+            <div className="row" role="alert"><span>Remove this company and its logo? Bills you already made stay.</span>
+              <button className="danger" onClick={async () => { try { await removeCompany(x.id!); setRemoving(undefined) } catch (e) { setError(message(e)) } }}>Yes, remove</button>
+              <button onClick={() => setRemoving(undefined)}>Cancel</button></div>
+          ) : (
+            <div className="row"><button onClick={() => setC(x)}>Edit</button>
+              <button className="danger" onClick={() => setRemoving(x.id)}>Remove</button></div>
+          )}</div>
       ))}
     </>
   )

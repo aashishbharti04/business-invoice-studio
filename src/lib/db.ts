@@ -40,11 +40,12 @@ export const blankDoc = (c?: Company): DocData => ({
   roundOff: false, notes: '', suppliedTotal: '',
 })
 
-export async function isDuplicate(companyId: number, number: string, exceptId?: number): Promise<boolean> {
-  const wanted = number.trim().toLowerCase()
-  if (!wanted) return false
-  const hits = await db.bills.where('companyId').equals(companyId)
-    .filter((b) => b.id !== exceptId && b.data.number.trim().toLowerCase() === wanted).count()
+/** Companies that are not saved, or were removed, are recognised by name. */
+export async function isDuplicate(company: Company, number: string, exceptId?: number): Promise<boolean> {
+  const plain = (s: string) => s.trim().toLowerCase()
+  if (!plain(number)) return false
+  const hits = await db.bills.filter((b) => b.id !== exceptId && plain(b.data.number) === plain(number)
+    && ((!!company.id && b.companyId === company.id) || plain(b.company.name) === plain(company.name))).count()
   return hits > 0
 }
 
@@ -56,6 +57,14 @@ export async function saveCompany(c: Company): Promise<Company> {
   company.id = Number(await db.companies.put(company))
   await audit(old ? 'Updated company' : 'Added company', company.name)
   return company
+}
+
+/** Documents keep their own copy of the company, so they are not affected. */
+export async function removeCompany(id: number) {
+  await db.transaction('rw', db.companies, db.audit, async () => {
+    await db.companies.delete(id)
+    await audit('Removed company', '')
+  })
 }
 
 const editable = (s: Status) => s === 'draft' || s === 'rejected'
@@ -70,13 +79,13 @@ export async function saveDraft(
     if (old && !editable(old.status)) throw new Error('This document is locked. Create a revision instead.')
     const bill: Bill = {
       ...(old ?? { createdAt: now(), events: [], revisionOf }),
-      companyId: company.id!, company, data, source: source || old?.source || '', total, status: 'draft', updatedAt: now(),
+      companyId: company.id ?? 0, company, data, source: source || old?.source || '', total, status: 'draft', updatedAt: now(),
       events: [...(old?.events ?? []), { at: now(), action: old ? 'Edited' : action }],
     }
     const saved = Number(await db.bills.put(bill))
 
     // Move the number series on when its next number has been used.
-    const c = await db.companies.get(company.id!)
+    const c = company.id ? await db.companies.get(company.id) : undefined
     if (c && data.number === nextNumberOf(c)) await db.companies.update(c.id!, { nextNumber: c.nextNumber + 1 })
 
     const name = data.customerName.trim()
@@ -101,7 +110,7 @@ export async function setStatus(id: number, status: Status, note?: string) {
     if (!b) throw new Error('This document no longer exists.')
     if (!NEXT[b.status].includes(status)) throw new Error(`A document that is ${b.status} cannot become ${status}.`)
     if (status === 'submitted' || status === 'approved') {
-      const issues = validate(b.data, b.company.name, await isDuplicate(b.companyId, b.data.number, id))
+      const issues = validate(b.data, b.company.name, await isDuplicate(b.company, b.data.number, id))
       if (hasErrors(issues)) throw new Error(`Fix this first: ${issues.find((i) => i.level === 'error')!.message}`)
     }
     await db.bills.update(id, { status, updatedAt: now(), events: [...b.events, { at: now(), action: VERB[status], note }] })
@@ -123,7 +132,7 @@ export async function deleteDraft(id: number) {
 export async function createRevision(b: Bill): Promise<number> {
   const root = b.data.number.replace(/-R\d+$/, '')
   let n = 1
-  while (await isDuplicate(b.companyId, `${root}-R${n}`)) n++
+  while (await isDuplicate(b.company, `${root}-R${n}`)) n++
   return saveDraft(b.company, { ...b.data, number: `${root}-R${n}` }, b.source, undefined, b.id, `Revision of ${b.data.number}`)
 }
 

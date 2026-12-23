@@ -43,7 +43,7 @@ export default function Bulk() {
         const company = match ?? chosen
         const { data, review } = toDocData(p, { ...blankDoc(company), number: '', date: '', design })
         const key = `${company.id}|${data.number.trim().toLowerCase()}`
-        const dup = !!data.number && (seen.has(key) || (await isDuplicate(company.id!, data.number)))
+        const dup = !!data.number && (seen.has(key) || (await isDuplicate(company, data.number)))
         seen.add(key)
         const issues = validate(data, company.name, dup)
         if (!match) issues.unshift({ level: 'error', message: `"${p.fields.company}" is not in your companies.` })
