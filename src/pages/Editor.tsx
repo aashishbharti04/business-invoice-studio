@@ -6,7 +6,8 @@ import { blankCompany, blankDoc, db, isDuplicate, nextNumberOf, saveCompany, sav
 import type { Company, DocData, Item, TaxMode } from '../lib/types'
 import { CURRENCIES, DESIGNS, DOC_TYPES, TAX_MODES, newItem } from '../lib/types'
 import { calculate, formatMoney } from '../lib/calc'
-import { parseText, toDocData, type Parsed } from '../lib/parse'
+import { toDocData, type Parsed } from '../lib/parse'
+import { readPaste } from '../lib/tidy'
 import { parseCompany } from '../lib/parseCompany'
 import { readLogo, readRows, rowsToRecords } from '../lib/files'
 import { hasErrors, validate, type Issue } from '../lib/validate'
@@ -25,6 +26,7 @@ export default function Editor() {
   const [data, setData] = useState<DocData>()
   const [source, setSource] = useState('')
   const [logo, setLogo] = useState<string>() // chosen on this page
+  const [cleaned, setCleaned] = useState('') // the source as labelled lines
   const [read, setRead] = useState(false)
   const [remember, setRemember] = useState(false)
   const [review, setReview] = useState<string[]>([])
@@ -122,6 +124,14 @@ export default function Editor() {
     else apply(found[0], raw)
   }
 
+  const readText = (s: string) => {
+    try {
+      const { docs, text } = readPaste(s)
+      setCleaned(text)
+      analyze(docs, text)
+    } catch (e) { setRead(false); setMany([]); setUnmatched([]); setReview([]); setError(message(e)) }
+  }
+
   const save = async (create: boolean) => {
     setBusy(true)
     setError('')
@@ -147,7 +157,7 @@ export default function Editor() {
       <div className="split">
         <div>
           <section className="card"><h2>1. Paste all your data</h2>
-            <p className="muted">Your company, the customer and the items can all be in one paste.</p>
+            <p className="muted">Paste a message, an email or text from a file. The app takes only what the bill needs.</p>
             <textarea aria-label="Source data" rows={8} value={source} placeholder={EXAMPLE} onChange={(e) => setSource(e.target.value)}
               onPaste={(e) => {
                 // Read it straight away when pasting into the empty box.
@@ -155,25 +165,27 @@ export default function Editor() {
                 if (source.trim() || !pasted.trim()) return
                 e.preventDefault()
                 setSource(pasted)
-                analyze(parseText(pasted), pasted)
+                readText(pasted)
               }} />
             <div className="row" style={{ margin: '10px 0' }}>
-              <button className="primary" disabled={!source.trim()} onClick={() => analyze(parseText(source), source)}>Read data</button>
+              <button className="primary" disabled={!source.trim()} onClick={() => readText(source)}>Read data</button>
               <button onClick={async () => {
                 let s = ''
                 try { s = await navigator.clipboard.readText() } catch { setError('The browser blocked access to your clipboard. Paste into the box instead.'); return }
-                if (s.trim()) { setSource(s); analyze(parseText(s), s) }
+                if (s.trim()) { setSource(s); readText(s) }
               }}>Paste</button>
               <button onClick={() => setSource(EXAMPLE)}>Use example</button>
               <button onClick={() => { setSource(''); setUnmatched([]); setMany([]); setReview([]); setRead(false); setError('') }}>Clear</button>
             </div>
             <DropFile accept=".xlsx,.csv,.txt" onFile={async (f) => {
               try {
-                if (f.name.toLowerCase().endsWith('.txt')) { const s = await f.text(); setSource(s); analyze(parseText(s), s); return }
+                if (f.name.toLowerCase().endsWith('.txt')) { const s = await f.text(); setSource(s); readText(s); return }
                 const rows = await readRows(f)
                 const s = rows.map((r) => r.join('\t')).join('\n')
+                const found = rowsToRecords(rows)
                 setSource(s)
-                analyze(rowsToRecords(rows), s)
+                setCleaned(s)
+                analyze(found, s)
               } catch (e) { setError(message(e)) }
             }}>Or use an Excel, CSV or text file</DropFile>
             <div className="logo">
@@ -198,11 +210,11 @@ export default function Editor() {
               <div className="issue warning" style={{ marginTop: 12 }}><b>{many.length} documents were found.</b>
                 <div className="row" style={{ marginTop: 6 }}>
                   <button className="primary" onClick={() => nav('/bulk', { state: { records: many, source } })}>Review all in Bulk import</button>
-                  <button onClick={() => apply(many[0], source)}>Use only the first</button></div></div>
+                  <button onClick={() => apply(many[0], cleaned)}>Use only the first</button></div></div>
             )}
             {unmatched.length > 0 && (
-              <div className="issue warning" style={{ marginTop: 12 }}><b>Not used</b><small>These parts of your data did not match a field:</small>
-                <pre>{unmatched.join('\n')}</pre></div>
+              <details className="left-out"><summary>Left out: {unmatched.length} {unmatched.length === 1 ? 'part' : 'parts'} of your text</summary>
+                <pre>{unmatched.join('\n')}</pre></details>
             )}
           </section>
 

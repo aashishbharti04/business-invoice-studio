@@ -76,3 +76,5 @@ label.btn > input[hidden] { display: none; }
   .items td[data-l]::before { content: attr(data-l); font-size: 13px; color: var(--muted); }
   .items td.num { grid-column: 1 / 4; text-align: left; font-weight: 600; } .items td:last-child { text-align: right; }
 }
+
+.left-out { margin-top: 12px; font-size: 14px; color: var(--muted); } .left-out summary { cursor: pointer; } .left-out pre { white-space: pre-wrap; overflow-wrap: anywhere; }

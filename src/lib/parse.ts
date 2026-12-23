@@ -32,7 +32,7 @@ const ALIASES: Record<Field, string[]> = {
   rate: ['rate', 'unit price', 'price', 'unit rate', 'unit cost', 'price per unit'],
   lineAmount: ['amount', 'line total', 'line amount', 'taxable value'],
   discountPct: ['discount %', 'discount percent', 'disc %', 'line discount'],
-  taxPct: ['tax', 'tax %', 'tax rate', 'tax percentage', 'gst', 'gst %', 'gst rate', 'igst', 'igst %', 'igst rate', 'vat', 'vat %', 'vat rate'],
+  taxPct: ['tax', 'tax %', 'tax rate', 'tax percentage', 'gst', 'gst %', 'gst rate', 'igst', 'igst %', 'igst rate', 'vat', 'vat %', 'vat rate', 'sales tax', 'sales tax %'],
   discount: ['discount', 'discount amount'],
   charges: ['charges', 'additional charges', 'extra charges', 'shipping', 'freight', 'delivery'],
   suppliedTotal: ['grand total', 'total', 'total amount', 'amount due', 'net total', 'invoice total', 'net payable', 'total current charges', 'current charges'],
@@ -107,7 +107,7 @@ const empty = (): Parsed => ({ fields: {}, items: [], review: [], unmatched: [] 
 
 interface Split { field?: Field; label?: string; index?: number; value: string }
 
-function splitLine(line: string): Split | null {
+export function splitLine(line: string): Split | null {
   const sep = line.match(/^\s*([^:=\t]{1,40}?)\s*(?::|=|\t|\s[-–—]\s)\s*(.*)$/)
   if (sep) {
     const [label, value] = [sep[1].trim(), sep[2].trim()]
@@ -132,7 +132,7 @@ function splitLine(line: string): Split | null {
   return sep ? { value: sep[2].trim() } : null
 }
 
-const cellsOf = (line: string) =>
+export const cellsOf = (line: string) =>
   (line.includes('\t') ? line.split('\t') : line.includes('|') ? line.replace(/^\s*\||\|\s*$/g, '').split('|') : [line]).map((c) => c.trim())
 
 export function headerFields(cells: string[]): (Field | undefined)[] | null {
@@ -334,6 +334,8 @@ export function toDocData(p: Parsed, base: DocData): { data: DocData; review: st
   if (f.number) data.number = f.number
   data.date = date(f.date, 'Invoice date', base.date)
   data.dueDate = date(f.dueDate, 'Due date', base.dueDate)
+  const days = Number(/^Payment terms: .*?(\d{1,3}) days/im.exec(f.extra ?? '')?.[1])
+  if (days && !data.dueDate && data.date) data.dueDate = new Date(Date.parse(data.date) + days * 864e5).toISOString().slice(0, 10)
   data.customerName = f.customerName ?? base.customerName
   const contact = [f.customerPhone && `Phone: ${f.customerPhone}`, f.customerEmail && `Email: ${f.customerEmail}`].filter(Boolean)
   data.customerAddress = [f.customerAddress ?? base.customerAddress, ...contact].filter(Boolean).join('\n')
@@ -344,7 +346,9 @@ export function toDocData(p: Parsed, base: DocData): { data: DocData; review: st
   data.suppliedTotal = number(f.suppliedTotal, 'Total', '')
   const carried = (toDecimal(f.previousBalance) ?? toDecimal(0)!).minus(toDecimal(f.paymentReceived)?.abs() ?? 0)
   if (!carried.isZero()) {
-    review.push(`A previous balance less payments of ${carried.toFixed(2)} was found. This document shows only the current charges.`)
+    review.push(carried.lt(0)
+      ? `A payment of ${carried.abs().toFixed(2)} was found. It is not taken off the total on this document.`
+      : `A previous balance less payments of ${carried.toFixed(2)} was found. This document shows only the current charges.`)
   }
   if (f.amountDue && !f.suppliedTotal) {
     const due = toDecimal(f.amountDue)
@@ -372,13 +376,17 @@ export function toDocData(p: Parsed, base: DocData): { data: DocData; review: st
   else if (/€/.test(amounts)) data.currency = 'EUR'
   else if (/£/.test(amounts)) data.currency = 'GBP'
   else if (/\$/.test(amounts) && !['USD', 'CAD', 'AUD'].includes(base.currency)) {
-    review.push(`Amounts use "$", but the currency is ${base.currency}. Please choose the right currency.`)
+    data.currency = 'USD'
+    review.push('Amounts use "$", so the currency was set to USD. Please confirm.')
   }
 
   if (p.items.length) {
+    // A tax rate given before the first item is about all of them.
+    const real = p.items.filter((i) => i.description || i.quantity || i.rate || i.lineAmount)
+    const list = real.length ? real : p.items
     const defaultTax = base.items[0]?.taxPct ?? '0'
     const sharedTax = documentTax ?? p.items.find((i) => i.taxPct)?.taxPct
-    data.items = p.items.map((i, n): Item => {
+    data.items = list.map((i, n): Item => {
       const line = `Line ${n + 1}`
       const quantity = number(i.quantity, `${line} quantity`, '1')
       let rate = number(i.rate, `${line} rate`, '')
@@ -387,7 +395,7 @@ export function toDocData(p: Parsed, base: DocData): { data: DocData; review: st
       const r = toDecimal(rate)
       if (!rate && amount && q && !q.isZero()) {
         rate = amount.div(q).toDecimalPlaces(4).toString()
-        review.push(`${line} has no rate. ${rate} was worked out from the amount. Please confirm.`)
+        if (i.quantity !== undefined) review.push(`${line} has no rate. ${rate} was worked out from the amount. Please confirm.`)
       } else if (amount && q && r && !i.discountPct && !q.times(r).toDecimalPlaces(2).equals(amount)) {
         review.push(`${line}: quantity × rate is ${q.times(r).toFixed(2)}, but the data says ${amount.toFixed(2)}.`)
       }
@@ -397,7 +405,7 @@ export function toDocData(p: Parsed, base: DocData): { data: DocData; review: st
         taxPct: number(i.taxPct ?? sharedTax, `${line} tax`, defaultTax),
       }
     })
-    if (sharedTax && !documentTax && p.items.some((i) => !i.taxPct)) review.push(`Tax ${sharedTax} was applied to lines without their own tax rate. Please confirm.`)
+    if (sharedTax && !documentTax && list.some((i) => !i.taxPct)) review.push(`Tax ${sharedTax} was applied to lines without their own tax rate. Please confirm.`)
     // Excel stores 18% as 0.18.
     data.items.forEach((i, n) => {
       const t = toDecimal(i.taxPct)

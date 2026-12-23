@@ -3,6 +3,7 @@ import regularUrl from 'dejavu-fonts-ttf/ttf/DejaVuSans.ttf?url'
 import boldUrl from 'dejavu-fonts-ttf/ttf/DejaVuSans-Bold.ttf?url'
 import type { Bill, Company, DocData, Status } from './types'
 import { FIELD_LABELS, headerFields, recordsFromRows, type Parsed } from './parse'
+import { looksLikeUtilityBill, UTILITY_MESSAGE } from './tidy'
 import type { Fonts } from './pdf'
 
 let fonts: Promise<Fonts> | undefined
@@ -93,6 +94,7 @@ export async function readRows(file: File): Promise<string[][]> {
 
 /** The header may sit below a title, so the first ten rows are searched for it. */
 export function rowsToRecords(rows: string[][]): Parsed[] {
+  if (looksLikeUtilityBill(rows.map((r) => r.join(' ')).join('\n'))) throw new Error(UTILITY_MESSAGE)
   for (let i = 0; i < Math.min(rows.length, 10); i++) {
     const header = headerFields(rows[i].map((c) => c.replace(/_/g, ' ')))
     if (header) return recordsFromRows(header, rows.slice(i + 1), rows[i])
