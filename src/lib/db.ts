@@ -31,8 +31,10 @@ export const blankCompany = (): Company => ({
   prefix: 'INV-', nextNumber: 1001, currency: 'INR', taxMode: 'none', taxPct: '0',
 })
 
+export const nextNumberOf = (c: Company) => `${c.prefix}${String(c.nextNumber).padStart(c.digits ?? 0, '0')}`
+
 export const blankDoc = (c?: Company): DocData => ({
-  docType: 'INVOICE', design: 'Classic', number: c ? `${c.prefix}${c.nextNumber}` : '', date: today(), dueDate: '',
+  docType: 'INVOICE', design: 'Classic', number: c ? nextNumberOf(c) : '', date: today(), dueDate: '',
   currency: c?.currency ?? 'INR', customerName: '', customerAddress: '', customerTaxId: '',
   items: [newItem(c?.taxPct)], taxMode: c?.taxMode ?? 'none', discount: '0', charges: '0', chargesLabel: 'Charges',
   roundOff: false, notes: '', suppliedTotal: '',
@@ -44,6 +46,16 @@ export async function isDuplicate(companyId: number, number: string, exceptId?: 
   const hits = await db.bills.where('companyId').equals(companyId)
     .filter((b) => b.id !== exceptId && b.data.number.trim().toLowerCase() === wanted).count()
   return hits > 0
+}
+
+/** Adds or updates a company. Nothing is written when nothing changed. */
+export async function saveCompany(c: Company): Promise<Company> {
+  const company = { ...c, name: c.name.trim() }
+  const old = c.id ? await db.companies.get(c.id) : undefined
+  if (old && JSON.stringify(old) === JSON.stringify(company)) return old
+  company.id = Number(await db.companies.put(company))
+  await audit(old ? 'Updated company' : 'Added company', company.name)
+  return company
 }
 
 const editable = (s: Status) => s === 'draft' || s === 'rejected'
@@ -65,7 +77,7 @@ export async function saveDraft(
 
     // Move the number series on when its next number has been used.
     const c = await db.companies.get(company.id!)
-    if (c && data.number === `${c.prefix}${c.nextNumber}`) await db.companies.update(c.id!, { nextNumber: c.nextNumber + 1 })
+    if (c && data.number === nextNumberOf(c)) await db.companies.update(c.id!, { nextNumber: c.nextNumber + 1 })
 
     const name = data.customerName.trim()
     if (name && !(await db.customers.where('name').equals(name).count())) {

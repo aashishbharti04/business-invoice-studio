@@ -28,12 +28,15 @@ export interface Company {
   address: string
   taxId: string
   email: string
+  website?: string
   phone: string
   bankDetails: string
   logo: string // data URL, '' when none
   accent: string
   prefix: string
   nextNumber: number
+  /** Pads the number with zeros: 3 gives 001. */
+  digits?: number
   currency: string
   taxMode: TaxMode
   taxPct: string
@@ -63,6 +66,8 @@ export interface DocData {
   chargesLabel: string
   roundOff: boolean
   notes: string
+  /** More details for the document header, one "Label: value" per line. */
+  extra?: string
   /** Total stated in the source data, compared with the calculated one. */
   suppliedTotal: string
 }

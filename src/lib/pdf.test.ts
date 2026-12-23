@@ -1,4 +1,5 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { crc32, deflateSync } from 'node:zlib'
 import { PDFDocument } from 'pdf-lib'
 import { expect, it } from 'vitest'
 import { renderPdf } from './pdf'
@@ -38,4 +39,29 @@ it('continues over pages, with long and unusual text', async () => {
   const pages = (await PDFDocument.load(bytes)).getPageCount()
   expect(pages).toBeGreaterThan(3)
   expect(pages).toBeLessThan(10)
+})
+
+// A plain 300 x 100 PNG, standing in for a logo.
+const png = () => {
+  const chunk = (type: string, body: Buffer) => {
+    const head = Buffer.alloc(4)
+    head.writeUInt32BE(body.length)
+    const data = Buffer.concat([Buffer.from(type), body])
+    const crc = Buffer.alloc(4)
+    crc.writeUInt32BE(crc32(data))
+    return Buffer.concat([head, data, crc])
+  }
+  const size = Buffer.from([0, 0, 1, 44, 0, 0, 0, 100, 8, 2, 0, 0, 0])
+  const row = Buffer.concat([Buffer.from([0]), Buffer.concat(Array.from({ length: 300 }, () => Buffer.from([10, 125, 90])))])
+  const rows = Buffer.concat(Array.from({ length: 100 }, () => row))
+  return `data:image/png;base64,${Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', size), chunk('IDAT', deflateSync(rows)), chunk('IEND', Buffer.alloc(0))]).toString('base64')}`
+}
+it.each(['Classic', 'Modern'] as const)('%s shows a logo and extra details', async (design) => {
+  const c = { ...company, name: 'Example Facility Services Pvt. Ltd.', website: 'www.example.com', email: 'billing@example.com', taxId: '03ABCDE1234F1Z5', logo: png() }
+  const bytes = await renderPdf(c, doc(4, {
+    design, docType: 'INVOICE', customerAddress: 'House 1, Sample Town, Punjab, India\nPhone: +91 91111 11111\nEmail: customer@example.com',
+    extra: 'Customer ID: CUST-1001\nBilling period: 01-11-2026 to 30-11-2026\nPayment terms: Due within 15 days\nPayment status: Unpaid',
+  }), 'approved', fonts)
+  keep(`logo-${design}`, bytes)
+  expect((await PDFDocument.load(bytes)).getPageCount()).toBe(1)
 })

@@ -2,28 +2,49 @@ import type { Company } from './types'
 import { CURRENCIES } from './types'
 import { toDecimal } from './calc'
 
-type Key = 'name' | 'address' | 'addressPart' | 'taxId' | 'phone' | 'email' | 'bank' | 'prefix' | 'nextNumber' | 'currency' | 'taxMode' | 'taxPct'
+export type CompanyKey = 'name' | 'address' | 'addressPart' | 'taxId' | 'phone' | 'email' | 'website' | 'bank' | 'prefix'
+  | 'nextNumber' | 'currency' | 'taxMode' | 'taxPct' | 'halfTax'
 
-const LABELS: Record<Key, string[]> = {
-  name: ['name', 'business name', 'company name', 'company', 'business', 'firm name', 'firm', 'trade name', 'shop name', 'legal name'],
-  address: ['address', 'business address', 'company address', 'office address', 'registered address', 'office', 'location'],
+const LABELS: Record<CompanyKey, string[]> = {
+  name: ['name', 'business name', 'company name', 'company', 'business', 'firm name', 'firm', 'trade name', 'shop name', 'legal name', 'seller', 'seller name', 'supplier', 'supplier name'],
+  address: ['address', 'office address', 'registered address', 'office', 'location'],
   addressPart: ['city', 'state', 'district', 'pin', 'pincode', 'pin code', 'zip', 'zip code', 'postal code', 'country', 'street', 'landmark'],
   taxId: ['tax id', 'gstin', 'gst', 'gst no', 'gst number', 'gstin no', 'gstin number', 'gstin/uin', 'vat', 'vat no', 'vat number', 'ein', 'tax number', 'trn'],
   phone: ['phone', 'phone no', 'phone number', 'mobile', 'mobile no', 'mobile number', 'contact', 'contact no', 'contact number', 'tel', 'telephone', 'ph', 'ph no', 'whatsapp', 'cell'],
   email: ['email', 'e-mail', 'email id', 'email address', 'mail', 'mail id'],
-  bank: ['bank', 'bank name', 'bank details', 'payment details', 'account name', 'account holder', 'account holder name', 'account no', 'account number', 'a/c', 'a/c no', 'a/c number', 'a/c name', 'acc no', 'ifsc', 'ifsc code', 'branch', 'branch name', 'swift', 'swift code', 'iban', 'routing number', 'sort code', 'upi', 'upi id', 'account type'],
+  website: ['website', 'web', 'site', 'url', 'web site'],
+  bank: ['bank', 'bank name', 'bank details', 'payment details', 'account name', 'account holder', 'account holder name', 'account no', 'account number', 'a/c', 'a/c no', 'a/c number', 'a/c name', 'acc no', 'ifsc', 'ifsc code', 'branch', 'branch name', 'bank branch', 'swift', 'swift code', 'iban', 'routing number', 'sort code', 'upi', 'upi id', 'account type'],
   prefix: ['prefix', 'number prefix', 'invoice prefix'],
   nextNumber: ['next number', 'next invoice number', 'next invoice no', 'invoice number', 'invoice no', 'starting number'],
   currency: ['currency'],
   taxMode: ['tax type', 'usual tax type', 'gst type'],
   taxPct: ['tax', 'tax %', 'tax rate', 'usual tax', 'usual tax %', 'gst %', 'gst rate', 'vat %', 'vat rate'],
+  halfTax: ['cgst rate', 'cgst %', 'sgst rate', 'sgst %'],
 }
-const LOOKUP = new Map<string, Key>()
-for (const [k, names] of Object.entries(LABELS)) for (const n of names) LOOKUP.set(n, k as Key)
-const norm = (s: string) => s.toLowerCase().replace(/[._*#]/g, ' ').replace(/\s+/g, ' ').trim()
+const LOOKUP = new Map<string, CompanyKey>()
+for (const [k, names] of Object.entries(LABELS)) for (const n of names) LOOKUP.set(n, k as CompanyKey)
+
+export const norm = (s: string) => s.toLowerCase().replace(/[._*]/g, ' ').replace(/\s+/g, ' ').trim()
+const OURS = /^(?:company|business|seller|supplier|vendor|our|my|firm)\s+/
+export const THEIRS = /^(?:customer|client|buyer|bill(?:ed)? to|ship(?:ped)? to|consignee)\b/
+
+/** `ours` is true when the label itself says it is about the issuing company. */
+export function companyKey(label: string): { key?: CompanyKey; ours: boolean } {
+  const n = norm(label)
+  const ours = OURS.test(n)
+  return { key: LOOKUP.get(n) ?? (ours ? LOOKUP.get(n.replace(OURS, '')) : undefined), ours }
+}
+
+const ACRONYMS = /\b(ifsc|upi|iban|id|po|gst|gstin|hsn|sac|a\/c)\b/g
+/** BANK_NAME -> "Bank name". Labels already written normally are kept. */
+export const prettyLabel = (s: string) => {
+  if (!s.includes('_') && s !== s.toUpperCase()) return s
+  const t = s.toLowerCase().replace(/_+/g, ' ').trim().replace(ACRONYMS, (x) => x.toUpperCase())
+  return t[0]?.toUpperCase() + t.slice(1)
+}
 
 const EMAIL = /[^\s@:;,<>]+@[^\s@:;,<>]+\.[a-z]{2,}/i
-const GSTIN = /\b\d{2}[A-Z]{5}\d{4}[A-Z][A-Z\d]Z[A-Z\d]\b/i
+export const GSTIN = /\b\d{2}[A-Z]{5}\d{4}[A-Z][A-Z\d]Z[A-Z\d]\b/i
 const PHONE = /^(?:(?:ph|phone|tel|mob|mobile|call)[\s.:]*)?(\+?[\d(][\d\s()/,-]{7,40}\d)$/i
 
 export interface ParsedCompany {
@@ -39,21 +60,27 @@ export function parseCompany(raw: string): ParsedCompany {
   const review: string[] = []
   const address: string[] = []
   const bank: string[] = []
-  let last: Key | undefined
+  const half: Record<string, string> = {}
+  let last: CompanyKey | undefined
+  let theirs = false // inside the customer's details
 
-  const once = (k: 'name' | 'taxId' | 'email' | 'prefix' | 'currency' | 'taxPct', label: string, v: string) => {
+  const once = (k: 'name' | 'taxId' | 'email' | 'website' | 'prefix' | 'currency' | 'taxPct', label: string, v: string) => {
     if (found[k] && found[k] !== v) review.push(`${label} appears twice: "${found[k]}" and "${v}". The first was kept.`)
     else found[k] = v
   }
   const phone = (v: string) => { found.phone = found.phone && found.phone !== v ? `${found.phone}, ${v}` : v }
 
-  const put = (key: Key, label: string, value: string) => {
+  const put = (key: CompanyKey, label: string, value: string) => {
     if (key === 'name') once('name', 'Business name', value)
     else if (key === 'address' || key === 'addressPart') address.push(value)
-    else if (key === 'phone') phone(value)
-    else if (key === 'email') once('email', 'Email', value)
-    else if (key === 'bank') bank.push(/^(bank|payment) details$/i.test(label) ? value : `${label}: ${value}`)
+    else if (key === 'phone') {
+      if (/\d{5}|\d[\d\s()-]{5,}\d/.test(value)) phone(value)
+      else unmatched.push(`${label}: ${value}`)
+    } else if (key === 'email') once('email', 'Email', value)
+    else if (key === 'website') once('website', 'Website', value)
+    else if (key === 'bank') bank.push(/^(bank|payment)[ _]details$/i.test(label) ? value : `${prettyLabel(label)}: ${value}`)
     else if (key === 'prefix') once('prefix', 'Number prefix', value)
+    else if (key === 'halfTax') half[norm(label).slice(0, 4)] = value
     else if (key === 'taxId') {
       // "GST: 18%" is a rate, not an ID.
       if (/^\d{1,2}(\.\d+)?\s*%?$/.test(value)) put('taxPct', label, value)
@@ -62,9 +89,9 @@ export function parseCompany(raw: string): ParsedCompany {
       const m = /^(.*?)(\d{1,12})$/.exec(value)
       if (m && Number(m[2]) > 0) {
         found.nextNumber = Number(m[2])
-        const zeros = /^0*/.exec(m[2])![0]
-        if (m[1] || zeros) once('prefix', 'Number prefix', m[1] + zeros)
-      } else review.push(`Next number "${value}" is not a number.`)
+        found.digits = m[2].startsWith('0') ? m[2].length : 0
+        if (m[1]) once('prefix', 'Number prefix', m[1])
+      } else review.push(`Invoice number "${value}" does not end in a number, so the next number was not set.`)
     } else if (key === 'currency') {
       const c = value.toUpperCase()
       const code = CURRENCIES.find((x) => c.includes(x)) ?? (/₹|RUPEE/.test(c) ? 'INR' : undefined)
@@ -85,14 +112,25 @@ export function parseCompany(raw: string): ParsedCompany {
 
   for (const line of raw.replace(/\r/g, '').split('\n').map((l) => l.trim())) {
     if (!line) { if (last !== 'name') last = undefined; continue }
-    const m = /^([^:=\t]{1,30}?)\s*(?::|=|\t|\s[-–—]\s)\s*(.*)$/.exec(line)
-    const key = m ? LOOKUP.get(norm(m[1])) : LOOKUP.get(norm(line))
+    const m = /^([^:=\t]{1,40}?)\s*(?::|=|\t|\s[-–—]\s)\s*(.*)$/.exec(line)
+    const label = m ? m[1] : line
+    const { key, ours } = companyKey(label)
+    if (ours) theirs = false
+    if (m && THEIRS.test(norm(label))) { theirs = true; last = undefined; unmatched.push(line); continue }
+    if (key && theirs && ['name', 'address', 'addressPart', 'taxId', 'phone', 'email', 'website'].includes(key)) {
+      last = undefined
+      unmatched.push(line)
+      continue
+    }
     if (key) {
       last = key
       const value = m?.[2].trim()
       if (value) put(key, m![1].trim(), value)
       continue
     }
+    // An unknown label is never part of an address or a name.
+    if (m && line.includes(':') && /^[\p{L}\p{N}_ .%#&/()-]+$/u.test(m[1])) { unmatched.push(line); last = undefined; continue }
+    if (theirs) { unmatched.push(line); continue }
     // No label: recognise the value itself.
     const mail = EMAIL.exec(line)?.[0]
     const gst = GSTIN.exec(line)?.[0]
@@ -100,7 +138,6 @@ export function parseCompany(raw: string): ParsedCompany {
     if (gst) { put('taxId', '', gst.toUpperCase()); continue }
     if (mail && line.length < mail.length + 12) { put('email', '', mail); continue }
     if (tel && tel.replace(/\D/g, '').length >= 8 && last !== 'bank') { phone(tel.trim()); continue }
-    if (m && /^[\p{L} ]+$/u.test(m[1]) && line.includes(':')) { unmatched.push(line); last = undefined; continue }
     if (last && last !== 'name' && last !== 'address' && last !== 'addressPart' && last !== 'bank') last = undefined
     if (last === 'bank') bank.push(line)
     else if (!found.name) { put('name', '', line); last = 'name' }
@@ -109,6 +146,11 @@ export function parseCompany(raw: string): ParsedCompany {
   }
   if (address.length) found.address = address.join('\n')
   if (bank.length) found.bankDetails = bank.join('\n')
+  const [cgst, sgst] = [toDecimal(half.cgst), toDecimal(half.sgst)]
+  if (cgst && sgst && !found.taxPct) {
+    found.taxPct = cgst.plus(sgst).toString()
+    found.taxMode = 'cgst_sgst'
+  }
   if (found.taxPct && found.taxPct !== '0' && !found.taxMode) review.push(`Tax is ${found.taxPct}%. Please choose the usual tax type.`)
   return { found, unmatched, review }
 }

@@ -12,8 +12,12 @@ const loadFonts = () => (fonts ??= Promise.all([regularUrl, boldUrl].map(async (
   return r.arrayBuffer()
 })).then(([regular, bold]) => ({ regular, bold })).catch((e) => { fonts = undefined; throw e }))
 
+/** Fetched soon after start, so a later update of the site cannot break an open page. */
+export const preloadPdf = () => { void Promise.all([import('./pdf'), loadFonts()]).catch(() => {}) }
+
 export async function makePdf(company: Company, data: DocData, status: Status): Promise<Blob> {
-  const [{ renderPdf }, f] = await Promise.all([import('./pdf'), loadFonts()])
+  const [{ renderPdf }, f] = await Promise.all([
+    import('./pdf').catch(() => { throw new Error('part of the app could not be loaded. Save a draft, then reload this page.') }), loadFonts()])
   return new Blob([(await renderPdf(company, data, status, f)) as BlobPart], { type: 'application/pdf' })
 }
 export const billPdf = (b: Bill) => makePdf(b.company, b.data, b.status)
@@ -47,6 +51,24 @@ export async function zipBills(bills: Bill[], onProgress: (n: number) => void): 
 export function toCsv(rows: string[][]): Blob {
   const text = Papa.unparse(rows, { escapeFormulae: true })
   return new Blob(['\ufeff', text], { type: 'text/csv' })
+}
+
+/** Any image the browser can open becomes a PNG of a sensible size for a document. */
+export async function readLogo(f: File): Promise<string> {
+  if (!f.type.startsWith('image/')) throw new Error('The logo must be an image.')
+  if (f.size > 20 * 1024 * 1024) throw new Error('The logo must be smaller than 20 MB.')
+  const url = URL.createObjectURL(f)
+  try {
+    const img = new Image()
+    img.src = url
+    await img.decode().catch(() => { throw new Error('This image could not be opened. Try a PNG or JPEG.') })
+    const s = Math.min(1, 600 / Math.max(img.naturalWidth, img.naturalHeight))
+    const canvas = document.createElement('canvas')
+    canvas.width = Math.max(1, Math.round((img.naturalWidth || 300) * s))
+    canvas.height = Math.max(1, Math.round((img.naturalHeight || 300) * s))
+    canvas.getContext('2d')!.drawImage(img, 0, 0, canvas.width, canvas.height)
+    return canvas.toDataURL('image/png')
+  } finally { URL.revokeObjectURL(url) }
 }
 
 const MAX_BYTES = 10 * 1024 * 1024

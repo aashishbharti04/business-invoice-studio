@@ -1,13 +1,14 @@
 import { useEffect, useState } from 'react'
-import { Link, useNavigate, useSearchParams } from 'react-router-dom'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { Plus, Trash2 } from 'lucide-react'
-import { blankDoc, db, isDuplicate, saveDraft, setStatus } from '../lib/db'
+import { blankCompany, blankDoc, db, isDuplicate, nextNumberOf, saveCompany, saveDraft, setStatus } from '../lib/db'
 import type { Company, DocData, Item, TaxMode } from '../lib/types'
 import { CURRENCIES, DESIGNS, DOC_TYPES, TAX_MODES, newItem } from '../lib/types'
 import { calculate, formatMoney } from '../lib/calc'
 import { parseText, toDocData, type Parsed } from '../lib/parse'
-import { readRows, rowsToRecords } from '../lib/files'
+import { parseCompany } from '../lib/parseCompany'
+import { readLogo, readRows, rowsToRecords } from '../lib/files'
 import { hasErrors, validate, type Issue } from '../lib/validate'
 import { DropFile, ErrorBox, Head, Issues, PdfPreview, message } from '../ui'
 
@@ -20,9 +21,11 @@ export default function Editor() {
   const copyId = Number(params.get('copy')) || undefined
   const companies = useLiveQuery(() => db.companies.toArray())
   const customers = useLiveQuery(() => db.customers.toArray()) ?? []
-  const [company, setCompany] = useState<Company>()
+  const [chosen, setCompany] = useState<Company>()
   const [data, setData] = useState<DocData>()
   const [source, setSource] = useState('')
+  const [logo, setLogo] = useState<string>() // chosen on this page
+  const [read, setRead] = useState(false)
   const [review, setReview] = useState<string[]>([])
   const [unmatched, setUnmatched] = useState<string[]>([])
   const [many, setMany] = useState<Parsed[]>([])
@@ -36,7 +39,7 @@ export default function Editor() {
     void (async () => {
       const from = editId ?? copyId
       const bill = from ? await db.bills.get(from) : undefined
-      const c = (bill && companies.find((x) => x.id === bill.companyId)) ?? companies[0]
+      const c = (bill && companies.find((x) => x.id === bill.companyId)) ?? companies.at(-1) ?? blankCompany()
       setCompany(c)
       if (!bill) { setData(blankDoc(c)); return }
       setSource(bill.source)
@@ -45,18 +48,16 @@ export default function Editor() {
     })()
   }, [companies, data, editId, copyId])
 
+  const company = chosen && logo !== undefined ? { ...chosen, logo } : chosen
   const number = data?.number
   useEffect(() => {
     let live = true
-    if (company?.id && number !== undefined) void isDuplicate(company.id, number, editId).then((d) => live && setDup(d))
+    if (!company?.id) setDup(false)
+    else if (number !== undefined) void isDuplicate(company.id, number, editId).then((d) => live && setDup(d))
     return () => { live = false }
   }, [company?.id, number, editId])
 
-  if (!companies || !data) return null
-  if (!companies.length || !company) {
-    return <><Head title="Create document" /><div className="card"><p>Add your company first. Its details go on every document.</p>
-      <Link className="btn primary" to="/companies">Add your company</Link></div></>
-  }
+  if (!companies || !data || !company) return null
 
   const set = (p: Partial<DocData>) => setData((d) => ({ ...d!, ...p }))
   const setItem = (n: number, p: Partial<Item>) => set({ items: data.items.map((x, i) => (i === n ? { ...x, ...p } : x)) })
@@ -77,16 +78,31 @@ export default function Editor() {
       currency: data.currency === was.currency ? now.currency : data.currency,
       taxMode: data.taxMode === was.taxMode ? now.taxMode : data.taxMode,
     })
+    setLogo(undefined)
     setCompany(c)
   }
 
-  const apply = (p: Parsed) => {
-    const named = p.fields.company?.trim().toLowerCase()
-    const match = named ? companies.find((c) => c.name.trim().toLowerCase() === named) : undefined
-    const c = match ?? company
+  const apply = (p: Parsed, raw: string) => {
+    const notes: string[] = []
+    const name = p.fields.company?.trim()
+    let c = chosen!
+    if (name) {
+      // The company is set up from the same data, so nothing has to be added beforehand.
+      const details = parseCompany(raw).found
+      const found = details.name?.trim() === name ? details : { name }
+      const match = companies.find((x) => x.name.trim().toLowerCase() === name.toLowerCase())
+      if (match) {
+        // The numbering of a known company stays, unless this is its next number written more exactly.
+        const { prefix, nextNumber, digits, ...rest } = found
+        const same = p.fields.number === nextNumberOf(match) && nextNumber ? { prefix: prefix ?? '', nextNumber, digits } : {}
+        c = { ...match, ...rest, name: match.name, ...same }
+        const changed = (['address', 'taxId', 'phone', 'email', 'website', 'bankDetails'] as const).filter((k) => match[k] && c[k] !== match[k])
+        if (changed.length) notes.push(`Your saved details for ${match.name} will be updated from this data: ${changed.map((k) => ({ address: 'address', taxId: 'tax ID', phone: 'phone', email: 'email', website: 'website', bankDetails: 'payment details' })[k]).join(', ')}.`)
+      } else c = { ...blankCompany(), logo: chosen!.id ? '' : chosen!.logo, ...found }
+    }
     const res = toDocData(p, { ...blankDoc(c), design: data.design, docType: data.docType, number: editId ? data.number : blankDoc(c).number })
-    const notes = [...res.review]
-    if (named && !match) notes.unshift(`"${p.fields.company}" is not in your companies. This document uses ${c.name}.`)
+    if (name && !c.id) c = { ...c, taxMode: res.data.taxMode, currency: res.data.currency }
+    notes.push(...res.review)
     if (!p.fields.number) notes.push(`No invoice number was found. ${res.data.number} is suggested.`)
     if (!p.fields.date) notes.push('No invoice date was found. Today’s date is suggested.')
     setCompany(c)
@@ -94,56 +110,92 @@ export default function Editor() {
     setReview(notes)
     setUnmatched(p.unmatched)
     setMany([])
+    setRead(true)
   }
-  const analyze = (found: Parsed[]) => {
+  const analyze = (found: Parsed[], raw: string) => {
     setError('')
+    setRead(false)
     if (!found.length) { setError('No known fields were found. Use lines such as "Invoice No: 1001".'); return }
     if (found.length > 1) setMany(found)
-    else apply(found[0])
+    else apply(found[0], raw)
   }
 
-  const save = async (submit: boolean) => {
+  const save = async (create: boolean) => {
     setBusy(true)
     setError('')
     try {
-      const id = await saveDraft(company, data, source, editId)
-      if (submit) await setStatus(id, 'submitted')
+      const id = await saveDraft(await saveCompany(company), data, source, editId)
+      if (create) {
+        await setStatus(id, 'submitted')
+        await setStatus(id, 'approved')
+      }
       nav(`/documents/${id}`)
     } catch (e) { setError(message(e)); setBusy(false) }
   }
+  const createButton = <button className="primary" disabled={busy || blocked} onClick={() => save(true)}>Create bill</button>
+  const errors = issues.filter((i) => i.level === 'error')
 
   return (
     <>
       <Head title={editId ? `Edit ${data.number}` : 'Create document'}>
-        <button disabled={busy || !data.number.trim() || dup} onClick={() => save(false)}>Save draft</button>
-        <button className="primary" disabled={busy || blocked} onClick={() => save(true)}>Submit for approval</button>
+        <button disabled={busy || !data.number.trim() || !company.name.trim() || dup} onClick={() => save(false)}>Save draft</button>
+        {createButton}
       </Head>
       <ErrorBox text={error} />
       <div className="split">
         <div>
-          <section className="card"><h2>1. Paste or upload data</h2>
-            <textarea aria-label="Source data" rows={8} value={source} placeholder={EXAMPLE} onChange={(e) => setSource(e.target.value)} />
+          <section className="card"><h2>1. Paste all your data</h2>
+            <p className="muted">Your company, the customer and the items can all be in one paste.</p>
+            <textarea aria-label="Source data" rows={8} value={source} placeholder={EXAMPLE} onChange={(e) => setSource(e.target.value)}
+              onPaste={(e) => {
+                // Read it straight away when pasting into the empty box.
+                const pasted = e.clipboardData.getData('text')
+                if (source.trim() || !pasted.trim()) return
+                e.preventDefault()
+                setSource(pasted)
+                analyze(parseText(pasted), pasted)
+              }} />
             <div className="row" style={{ margin: '10px 0' }}>
-              <button className="primary" disabled={!source.trim()} onClick={() => analyze(parseText(source))}>Analyze data</button>
+              <button className="primary" disabled={!source.trim()} onClick={() => analyze(parseText(source), source)}>Read data</button>
               <button onClick={async () => {
-                try { setSource(await navigator.clipboard.readText()); setError('') } catch { setError('The browser blocked clipboard access. Click the box and press Ctrl+V.') }
+                let s = ''
+                try { s = await navigator.clipboard.readText() } catch { setError('The browser blocked access to your clipboard. Paste into the box instead.'); return }
+                if (s.trim()) { setSource(s); analyze(parseText(s), s) }
               }}>Paste</button>
               <button onClick={() => setSource(EXAMPLE)}>Use example</button>
-              <button onClick={() => { setSource(''); setUnmatched([]); setMany([]) }}>Clear</button>
+              <button onClick={() => { setSource(''); setUnmatched([]); setMany([]); setReview([]); setRead(false); setError('') }}>Clear</button>
             </div>
             <DropFile accept=".xlsx,.csv,.txt" onFile={async (f) => {
               try {
-                if (f.name.toLowerCase().endsWith('.txt')) { const s = await f.text(); setSource(s); analyze(parseText(s)); return }
+                if (f.name.toLowerCase().endsWith('.txt')) { const s = await f.text(); setSource(s); analyze(parseText(s), s); return }
                 const rows = await readRows(f)
-                setSource(rows.map((r) => r.join('\t')).join('\n'))
-                analyze(rowsToRecords(rows))
+                const s = rows.map((r) => r.join('\t')).join('\n')
+                setSource(s)
+                analyze(rowsToRecords(rows), s)
               } catch (e) { setError(message(e)) }
-            }}>Drop an Excel, CSV or text file here</DropFile>
+            }}>Or use an Excel, CSV or text file</DropFile>
+            <div className="logo">
+              {company.logo ? <img src={company.logo} alt="Your logo" /> : <span className="muted">No logo yet</span>}
+              <label className="btn">{company.logo ? 'Change logo' : 'Add your logo'}<input type="file" accept="image/*" hidden onChange={async (e) => {
+                const f = e.target.files?.[0]
+                e.target.value = ''
+                if (f) try { setLogo(await readLogo(f)); setError('') } catch (x) { setError(message(x)) }
+              }} /></label>
+              {company.logo && <button onClick={() => setLogo('')}>Remove</button>}
+            </div>
+            {read && (
+              <div className={`issue ${errors.length ? 'error' : 'passed'}`} role="status">
+                <b>{company.name || 'Your business'} to {data.customerName || 'customer missing'}</b>
+                <div>{data.number}, {data.items.length} {data.items.length === 1 ? 'item' : 'items'}, total {money(t.total)}</div>
+                {errors.map((i) => <small key={i.message}>{i.message}</small>)}
+                <div style={{ marginTop: 8 }}>{createButton}</div>
+              </div>
+            )}
             {many.length > 1 && (
               <div className="issue warning" style={{ marginTop: 12 }}><b>{many.length} documents were found.</b>
                 <div className="row" style={{ marginTop: 6 }}>
                   <button className="primary" onClick={() => nav('/bulk', { state: { records: many, source } })}>Review all in Bulk import</button>
-                  <button onClick={() => apply(many[0])}>Use only the first</button></div></div>
+                  <button onClick={() => apply(many[0], source)}>Use only the first</button></div></div>
             )}
             {unmatched.length > 0 && (
               <div className="issue warning" style={{ marginTop: 12 }}><b>Not used</b><small>These parts of your data did not match a field:</small>
@@ -153,8 +205,14 @@ export default function Editor() {
 
           <section className="card"><h2>2. Review the details</h2>
             <div className="grid">
-              <label>Company<select value={company.id} onChange={(e) => pickCompany(Number(e.target.value))}>
-                {companies.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select></label>
+              {companies.length > 0 && <label>Company<select value={company.id ?? 0} onChange={(e) => pickCompany(Number(e.target.value))}>
+                {!company.id && <option value={0}>{company.name || 'New company'} (new)</option>}
+                {companies.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select></label>}
+              {!company.id && <>
+                <label>Your business name<input value={company.name} onChange={(e) => setCompany({ ...chosen!, name: e.target.value })} /></label>
+                <label>Your tax ID<input value={company.taxId} onChange={(e) => setCompany({ ...chosen!, taxId: e.target.value })} /></label>
+                <label className="wide">Your business address<textarea value={company.address} onChange={(e) => setCompany({ ...chosen!, address: e.target.value })} /></label>
+              </>}
               <label>Document type<select value={data.docType} onChange={(e) => set({ docType: e.target.value as DocData['docType'] })}>
                 {DOC_TYPES.map((x) => <option key={x}>{x}</option>)}</select></label>
               <label>Design<select value={data.design} onChange={(e) => set({ design: e.target.value as DocData['design'] })}>
@@ -179,9 +237,9 @@ export default function Editor() {
               <th style={{ width: '38%' }}>Description</th><th>Qty</th><th>Rate</th><th>Disc. %</th><th>Tax %</th><th className="num">Amount</th><th /></tr></thead>
               <tbody>{data.items.map((x, n) => (
                 <tr key={n}>
-                  <td><textarea aria-label={`Line ${n + 1} description`} value={x.description} onChange={(e) => setItem(n, { description: e.target.value })} /></td>
+                  <td data-l="Description"><textarea aria-label={`Line ${n + 1} description`} value={x.description} onChange={(e) => setItem(n, { description: e.target.value })} /></td>
                   {(['quantity', 'rate', 'discountPct', 'taxPct'] as const).map((k) => (
-                    <td key={k}><input aria-label={`Line ${n + 1} ${k}`} inputMode="decimal" value={x[k]} onChange={(e) => setItem(n, { [k]: e.target.value })} /></td>
+                    <td key={k} data-l={{ quantity: 'Qty', rate: 'Rate', discountPct: 'Disc. %', taxPct: 'Tax %' }[k]}><input aria-label={`Line ${n + 1} ${k}`} inputMode="decimal" value={x[k]} onChange={(e) => setItem(n, { [k]: e.target.value })} /></td>
                   ))}
                   <td className="num" style={{ paddingTop: 13 }}>{money(t.lines[n])}</td>
                   <td><button className="icon" aria-label={`Remove line ${n + 1}`} disabled={data.items.length === 1}
@@ -196,6 +254,7 @@ export default function Editor() {
               <label>Extra charges (after tax)<input inputMode="decimal" value={data.charges} onChange={(e) => set({ charges: e.target.value })} /></label>
               <label>Total stated in your data<input inputMode="decimal" value={data.suppliedTotal} placeholder="Optional check" onChange={(e) => set({ suppliedTotal: e.target.value })} /></label>
               <label className="check"><input type="checkbox" checked={data.roundOff} onChange={(e) => set({ roundOff: e.target.checked })} />Round off the total</label>
+              <label className="wide">Extra details, one “Label: value” per line<textarea value={data.extra ?? ''} placeholder="Billing period: 1 to 30 November 2026" onChange={(e) => set({ extra: e.target.value })} /></label>
               <label className="wide">Notes<textarea value={data.notes} onChange={(e) => set({ notes: e.target.value })} /></label>
             </div>
           </section>
@@ -212,7 +271,8 @@ export default function Editor() {
               <span className="total">Total</span><span className="total">{money(t.total)}</span>
             </div></section>
           <section className="card"><h2>Checks</h2><Issues issues={issues} />
-            {review.length > 0 && <button onClick={() => setReview([])}>I have checked these</button>}</section>
+            {review.length > 0 && <button onClick={() => setReview([])}>I have checked these</button>}
+            <div style={{ marginTop: 12 }}>{createButton}</div></section>
           <section className="card"><div className="head" style={{ marginBottom: 10 }}><h2 style={{ margin: 0 }}>Preview</h2>
             <button onClick={() => setPreview(!preview)}>{preview ? 'Hide' : 'Show preview'}</button></div>
             {preview && <PdfPreview company={company} data={data} status="draft" />}</section>

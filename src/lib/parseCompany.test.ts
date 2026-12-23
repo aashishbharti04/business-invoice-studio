@@ -23,7 +23,7 @@ Tax type: CGST + SGST`)
       name: 'ABC Services', address: '10 Example Street\nNear City Park\nMumbai\n400001', taxId: '27ABCDE1234F1Z5',
       phone: '+91 90000 00000', email: 'hello@example.com',
       bankDetails: 'Bank Name: Example Bank\nA/C No: 000111222333\nIFSC: EXMP0000001\nUPI ID: abc@examplebank',
-      nextNumber: 42, prefix: 'ABC/26-00', currency: 'INR', taxPct: '18', taxMode: 'cgst_sgst',
+      nextNumber: 42, prefix: 'ABC/26-', digits: 4, currency: 'INR', taxPct: '18', taxMode: 'cgst_sgst',
     }, unmatched: [], review: [],
   })
 })
@@ -40,8 +40,8 @@ it('takes headings with values on the next lines', () => {
   expect(r.found.bankDetails).toBe('Example Bank\n000111222333')
 })
 it('shows what it cannot place, and asks about gaps', () => {
-  const r = parseCompany('Company: ABC\nWebsite: example.com\nTax: 5%\nName: Other')
-  expect(r.unmatched).toEqual(['Website: example.com'])
+  const r = parseCompany('Company: ABC\nMotto: hello\nTax: 5%\nName: Other')
+  expect(r.unmatched).toEqual(["Motto: hello"])
   expect(r.review).toHaveLength(2)
   expect(r.found.name).toBe('ABC')
 })

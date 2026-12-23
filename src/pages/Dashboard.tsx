@@ -27,9 +27,9 @@ export default function Dashboard() {
         <Link className="btn primary" to="/create">Create document</Link>
       </Head>
       {!d.companies && (
-        <div className="card"><h2>Start with your business</h2>
-          <p>Add your business name, address, logo and tax settings. They go on every document you create.</p>
-          <Link className="btn primary" to="/companies">Add your company</Link></div>
+        <div className="card"><h2>Make your first bill</h2>
+          <p>Paste your data, add your logo and create the bill. Your company is saved for next time.</p>
+          <Link className="btn primary" to="/create">Create a bill</Link></div>
       )}
       <div className="stats">{stats.map(([l, n, to]) => <Link key={l} className="stat" to={to}><b>{n}</b><span>{l}</span></Link>)}</div>
       <div className="card"><h2>Recent documents</h2>

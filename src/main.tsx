@@ -10,6 +10,7 @@ import Documents from './pages/Documents'
 import DocumentView from './pages/DocumentView'
 import Companies from './pages/Companies'
 import Settings from './pages/Settings'
+import { preloadPdf } from './lib/files'
 
 class Boundary extends Component<{ children: ReactNode }, { error?: Error }> {
   state: { error?: Error } = {}
@@ -55,5 +56,7 @@ function App() {
     </div>
   )
 }
+
+setTimeout(preloadPdf, 1500)
 
 createRoot(document.getElementById('root')!).render(<StrictMode><HashRouter><App /></HashRouter></StrictMode>)

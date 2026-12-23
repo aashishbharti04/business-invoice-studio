@@ -100,7 +100,7 @@ export async function renderPdf(company: Company, d: DocData, status: Status, fo
   else if (company.logo.startsWith('data:image/jpeg')) logo = await pdf.embedJpg(company.logo)
 
   const contact = [
-    ...wrap(company.address, regular, S, 260), [company.phone, company.email].filter(Boolean).join('  ·  '),
+    ...wrap(company.address, regular, S, 260), ...wrap([company.phone, company.email, company.website].filter(Boolean).join('  ·  '), regular, S, 290),
     company.taxId ? `Tax ID: ${company.taxId}` : '',
   ].filter(Boolean)
   const nameSize = compact ? 13 : 17
@@ -119,7 +119,7 @@ export async function renderPdf(company: Company, d: DocData, status: Status, fo
   for (const l of nameLines) { text(l, M, ly - nameSize, nameSize, bold, modern ? WHITE : accent); ly -= nameSize * 1.25 }
   ly = block(contact, M, ly - 3, regular, modern ? WHITE : MUTED)
   textR(d.docType, right, top - titleSize, titleSize, bold, headInk)
-  let ry = top - titleSize - 8
+  let ry = top - titleSize - (modern ? 14 : 8)
   if (logo) {
     const s = Math.min(130 / logo.width, 52 / logo.height, 1)
     const [w, h] = [logo.width * s, logo.height * s]
@@ -138,10 +138,14 @@ export async function renderPdf(company: Company, d: DocData, status: Status, fo
   const meta: [string, string][] = [['Number', d.number], ['Date', longDate(d.date)]]
   if (d.dueDate) meta.push([d.docType === 'QUOTATION' ? 'Valid until' : 'Due date', longDate(d.dueDate)])
   meta.push(['Currency', d.currency])
+  for (const l of (d.extra ?? '').split('\n').filter((x) => x.trim())) {
+    const i = l.indexOf(':')
+    meta.push(i > 0 ? [l.slice(0, i).trim(), l.slice(i + 1).trim()] : ['', l.trim()])
+  }
   let my = y
   for (const [k, v] of meta) {
-    text(k, 370, my - S, S, regular, MUTED)
-    const vs = wrap(v, bold, S, right - 435)
+    text(wrap(k, regular, S, 84)[0], 350, my - S, S, regular, MUTED)
+    const vs = wrap(v, bold, S, right - 438)
     for (const l of vs) { textR(l, right, my - S, S, bold); my -= LH + 1 }
   }
   y = Math.min(by, my) - (compact ? 10 : 20)
