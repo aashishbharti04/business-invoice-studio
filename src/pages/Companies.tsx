@@ -3,6 +3,7 @@ import { useLiveQuery } from 'dexie-react-hooks'
 import { audit, blankCompany, db } from '../lib/db'
 import type { Company, TaxMode } from '../lib/types'
 import { CURRENCIES, TAX_MODES } from '../lib/types'
+import { parseCompany } from '../lib/parseCompany'
 import { DropFile, ErrorBox, Head, message } from '../ui'
 
 const readImage = (f: File) => new Promise<string>((ok, fail) => {
@@ -14,13 +15,33 @@ const readImage = (f: File) => new Promise<string>((ok, fail) => {
   r.readAsDataURL(f)
 })
 
+const EXAMPLE = 'Business Name: ABC Services\nAddress: 10 Example Street, Mumbai\nGSTIN: 27ABCDE1234F1Z5\nPhone: 90000 00000\nEmail: hello@example.com\nBank Name: Example Bank\nA/C No: 000111222333'
+
+const FIELD_NAMES = {
+  name: 'business name', address: 'address', taxId: 'tax ID', phone: 'phone', email: 'email', bankDetails: 'payment details',
+  prefix: 'number prefix', nextNumber: 'next number', currency: 'currency', taxMode: 'tax type', taxPct: 'tax %',
+}
+
 export default function Companies() {
   const list = useLiveQuery(() => db.companies.toArray())
   const [c, setC] = useState<Company>()
   const [error, setError] = useState('')
+  const [text, setText] = useState('')
+  const [result, setResult] = useState<{ filled: string[]; review: string[]; unmatched: string[] }>()
   if (!list) return null
   const edit = c ?? (list.length ? undefined : blankCompany())
   const set = (p: Partial<Company>) => setC({ ...edit!, ...p })
+
+  const close = () => { setC(undefined); setError(''); setText(''); setResult(undefined) }
+
+  const fill = (raw: string) => {
+    setError('')
+    const { found, review, unmatched } = parseCompany(raw)
+    const filled = (Object.keys(found) as (keyof typeof FIELD_NAMES)[]).map((k) => FIELD_NAMES[k])
+    if (!filled.length) { setResult(undefined); setError('No business details were found in that text.'); return }
+    set(found)
+    setResult({ filled, review, unmatched })
+  }
 
   const save = async () => {
     setError('')
@@ -31,7 +52,7 @@ export default function Companies() {
     try {
       await db.companies.put({ ...edit!, name: edit!.name.trim() })
       await audit('Saved company', edit!.name)
-      setC(undefined)
+      close()
     } catch (e) { setError(message(e)) }
   }
 
@@ -42,6 +63,24 @@ export default function Companies() {
       {edit ? (
         <form className="card" onSubmit={(e) => { e.preventDefault(); void save() }}>
           <h2>{edit.id ? 'Edit company' : 'Your business details'}</h2>
+          <label>Paste all your details here, and each one goes into its field
+            <textarea rows={5} value={text} placeholder={EXAMPLE} onChange={(e) => setText(e.target.value)}
+              onPaste={(e) => {
+                // Fill straight away when pasting into the empty box.
+                if (text.trim()) return
+                const pasted = e.clipboardData.getData('text')
+                if (pasted.trim()) { e.preventDefault(); setText(pasted); fill(pasted) }
+              }} /></label>
+          <div className="row" style={{ margin: '10px 0 16px' }}>
+            <button type="button" className="primary" disabled={!text.trim()} onClick={() => fill(text)}>Fill the form</button>
+            <button type="button" disabled={!text} onClick={() => { setText(''); setResult(undefined) }}>Clear text</button></div>
+          {result && (
+            <div style={{ marginBottom: 16 }} role="status">
+              <div className="issue passed"><b>Filled:</b> {result.filled.join(', ')}. Check them below, then save.</div>
+              {result.review.map((r) => <div key={r} className="issue warning"><b>Check:</b> {r}</div>)}
+              {result.unmatched.length > 0 && <div className="issue warning"><b>Not used:</b><pre>{result.unmatched.join('\n')}</pre></div>}
+            </div>
+          )}
           <div className="grid">
             <label>Business name<input required value={edit.name} onChange={(e) => set({ name: e.target.value })} /></label>
             <label>Tax ID (GSTIN, VAT, EIN)<input value={edit.taxId} onChange={(e) => set({ taxId: e.target.value })} /></label>
@@ -64,7 +103,7 @@ export default function Companies() {
               Drop your logo here (PNG or JPEG, up to 1 MB)</DropFile>
           </div>
           <div className="row"><button className="primary">Save company</button>
-            {list.length > 0 && <button type="button" onClick={() => { setC(undefined); setError('') }}>Cancel</button>}</div>
+            {list.length > 0 && <button type="button" onClick={close}>Cancel</button>}</div>
         </form>
       ) : list.map((x) => (
         <div className="card row" key={x.id} style={{ justifyContent: 'space-between' }}>

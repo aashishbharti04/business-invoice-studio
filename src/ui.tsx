@@ -58,5 +58,9 @@ export function PdfPreview({ company, data, status }: { company: Company; data: 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key])
   if (error) return <ErrorBox text={`The preview could not be made: ${error}`} />
+  // Most phone browsers cannot show a PDF inside a page, so they get a link to open it.
+  if (url && !navigator.pdfViewerEnabled) {
+    return <p><a className="btn primary" href={url} target="_blank" rel="noreferrer">Open PDF preview</a></p>
+  }
   return url ? <iframe className="pdf" title="Document preview" src={url} /> : <p className="muted">Preparing preview…</p>
 }
