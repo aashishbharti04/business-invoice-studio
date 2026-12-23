@@ -1,0 +1,307 @@
+import type { DocData, Item } from './types'
+import { CURRENCIES, DOC_TYPES } from './types'
+import { toDecimal } from './calc'
+
+export type Field =
+  | 'company' | 'docType' | 'number' | 'date' | 'dueDate' | 'customerName' | 'customerAddress' | 'customerTaxId'
+  | 'description' | 'quantity' | 'rate' | 'lineAmount' | 'discountPct' | 'taxPct' | 'discount' | 'charges'
+  | 'suppliedTotal' | 'currency' | 'notes'
+
+export const FIELD_LABELS: Record<Field, string> = {
+  company: 'Company', docType: 'Document type', number: 'Invoice number', date: 'Invoice date', dueDate: 'Due date',
+  customerName: 'Customer name', customerAddress: 'Customer address', customerTaxId: 'Customer tax ID',
+  description: 'Description', quantity: 'Quantity', rate: 'Rate', lineAmount: 'Line amount', discountPct: 'Line discount %',
+  taxPct: 'Tax %', discount: 'Discount amount', charges: 'Extra charges', suppliedTotal: 'Total', currency: 'Currency', notes: 'Notes',
+}
+
+const ALIASES: Record<Field, string[]> = {
+  company: ['company', 'company name', 'business', 'business name', 'seller', 'supplier'],
+  docType: ['document type', 'doc type', 'type'],
+  number: ['invoice number', 'invoice no', 'invoice num', 'invoice id', 'invoice #', 'invoice', 'inv no', 'inv #', 'bill number', 'bill no', 'bill #', 'document number', 'document no', 'doc no', 'quotation no', 'quote no', 'receipt no'],
+  date: ['invoice date', 'bill date', 'issue date', 'document date', 'date', 'dated'],
+  dueDate: ['due date', 'payment due', 'pay by', 'due'],
+  customerName: ['customer name', 'customer', 'client name', 'client', 'bill to', 'billed to', 'buyer', 'buyer name'],
+  customerAddress: ['customer address', 'client address', 'billing address', 'bill to address', 'address'],
+  customerTaxId: ['customer gstin', 'customer gst', 'client gstin', 'buyer gstin', 'customer tax id', 'gstin', 'vat no'],
+  description: ['description', 'item description', 'item', 'items', 'particulars', 'product', 'service', 'details'],
+  quantity: ['quantity', 'qty', 'qnty', 'units', 'hours', 'nos'],
+  rate: ['rate', 'unit price', 'price', 'unit rate', 'unit cost', 'price per unit'],
+  lineAmount: ['amount', 'line total', 'line amount', 'taxable value'],
+  discountPct: ['discount %', 'discount percent', 'disc %', 'line discount'],
+  taxPct: ['tax', 'tax %', 'tax rate', 'tax percentage', 'gst', 'gst %', 'gst rate', 'igst', 'igst %', 'vat', 'vat %'],
+  discount: ['discount', 'discount amount'],
+  charges: ['charges', 'additional charges', 'extra charges', 'shipping', 'freight', 'delivery'],
+  suppliedTotal: ['grand total', 'total', 'total amount', 'amount due', 'net total', 'invoice total', 'net payable'],
+  currency: ['currency'],
+  notes: ['notes', 'note', 'remarks', 'terms'],
+}
+
+const norm = (s: string) => s.toLowerCase().replace(/[._*]/g, ' ').replace(/\s+/g, ' ').trim()
+const LOOKUP = new Map<string, Field>()
+for (const [f, names] of Object.entries(ALIASES)) for (const n of names) LOOKUP.set(n, f as Field)
+const BARE = [...LOOKUP].filter(([, f]) => f === 'number' || f === 'date' || f === 'dueDate').sort((a, b) => b[0].length - a[0].length)
+
+export const matchField = (label: string): Field | undefined =>
+  LOOKUP.get(norm(label)) ?? LOOKUP.get(norm(label).replace(/\s*\(.*\)$/, ''))
+
+const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec']
+
+export interface ParsedDate { iso: string; ambiguous: boolean }
+
+export function parseDate(s: string): ParsedDate | null {
+  const make = (y: number, m: number, d: number, ambiguous = false): ParsedDate | null => {
+    if (y < 100) y += 2000
+    const t = new Date(Date.UTC(y, m - 1, d))
+    if (t.getUTCMonth() !== m - 1 || t.getUTCDate() !== d) return null
+    return { iso: t.toISOString().slice(0, 10), ambiguous }
+  }
+  const month = (w: string) => MONTHS.indexOf(w.slice(0, 3).toLowerCase()) + 1
+  const t = s.trim().replace(/(\d)(st|nd|rd|th)\b/i, '$1')
+  let m = t.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:T.*)?$/)
+  if (m) return make(+m[1], +m[2], +m[3])
+  m = t.match(/^(\d{1,2})[-/. ](\d{1,2})[-/. ](\d{4}|\d{2})$/)
+  if (m) {
+    const [a, b, y] = [+m[1], +m[2], +m[3]]
+    if (a <= 12 && b > 12) return make(y, a, b)
+    return make(y, b, a, a <= 12 && b <= 12 && a !== b) // day first; flagged when unclear
+  }
+  m = t.match(/^(\d{1,2})[-/ ]+([A-Za-z]{3,9})[-/, ]+(\d{4}|\d{2})$/)
+  if (m && month(m[2])) return make(+m[3], month(m[2]), +m[1])
+  m = t.match(/^([A-Za-z]{3,9})\.?[ -]+(\d{1,2}),?[ -]+(\d{4})$/)
+  if (m && month(m[1])) return make(+m[3], month(m[1]), +m[2])
+  return null
+}
+
+export type RawItem = Partial<Record<'description' | 'quantity' | 'rate' | 'lineAmount' | 'discountPct' | 'taxPct', string>>
+
+export interface Parsed {
+  fields: Partial<Record<Field, string>>
+  items: RawItem[]
+  /** Things a person must confirm. */
+  review: string[]
+  unmatched: string[]
+}
+
+const ITEM_FIELDS = new Set<Field>(['description', 'quantity', 'rate', 'lineAmount', 'discountPct', 'taxPct'])
+const empty = (): Parsed => ({ fields: {}, items: [], review: [], unmatched: [] })
+
+function splitLine(line: string): { field?: Field; value: string } | null {
+  const sep = line.match(/^\s*([^:=\t]{1,40}?)\s*(?::|=|\t|\s[-–—]\s)\s*(.*)$/)
+  if (sep) {
+    const field = matchField(sep[1])
+    if (field) return { field, value: sep[2].trim() }
+  }
+  // "Bill No. INV-1025": known label, no separator, and a value that contains a digit.
+  const n = line.trim().toLowerCase().replace(/[._*]/g, ' ')
+  for (const [alias, field] of BARE) {
+    if (!n.startsWith(`${alias} `)) continue
+    const value = line.trim().slice(alias.length).replace(/^[\s.:#-]+/, '')
+    if (/\d/.test(value)) return { field, value }
+  }
+  return sep ? { value: sep[2].trim() } : null
+}
+
+const cellsOf = (line: string) =>
+  (line.includes('\t') ? line.split('\t') : line.includes('|') ? line.replace(/^\s*\||\|\s*$/g, '').split('|') : [line]).map((c) => c.trim())
+
+export function headerFields(cells: string[]): (Field | undefined)[] | null {
+  if (cells.length < 2) return null
+  const fields = cells.map(matchField)
+  const hits = fields.filter(Boolean)
+  return hits.length >= 2 && hits.length >= cells.length / 2 && new Set(hits).size === hits.length ? fields : null
+}
+
+/** Groups table rows into documents. Consecutive rows with one invoice number are items of that document. */
+export function recordsFromRows(header: (Field | undefined)[], rows: string[][], headerNames: string[] = []): Parsed[] {
+  const out: Parsed[] = []
+  for (const row of rows) {
+    if (row.every((c) => !c)) continue
+    const f: Partial<Record<Field, string>> = {}
+    header.forEach((k, i) => { if (k && row[i]) f[k] = row[i] })
+    const item: RawItem = {}
+    for (const k of ITEM_FIELDS) if (f[k]) item[k as keyof RawItem] = f[k]
+    let rec = out.at(-1)
+    if (!rec || (header.includes('number') && f.number !== rec.fields.number)) {
+      rec = empty()
+      rec.unmatched = headerNames.filter((h, i) => h && !header[i])
+      out.push(rec)
+    }
+    for (const [k, v] of Object.entries(f) as [Field, string][]) {
+      if (ITEM_FIELDS.has(k)) continue
+      const old = rec.fields[k]
+      if (old && old !== v) rec.review.push(`${FIELD_LABELS[k]} differs between rows: "${old}" and "${v}". The first was kept.`)
+      else rec.fields[k] = v
+    }
+    if (Object.keys(item).length) rec.items.push(item)
+  }
+  return out
+}
+
+export function parseText(raw: string): Parsed[] {
+  const lines = raw.replace(/\r/g, '').split('\n')
+  const docs: Parsed[] = []
+  let cur = empty()
+  let last: Field | undefined
+  const push = () => {
+    if (Object.keys(cur.fields).length || cur.items.length) docs.push(cur)
+    cur = empty()
+  }
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]
+    if (!line.trim()) { last = undefined; continue }
+    if (/^[\s\-|:=+]+$/.test(line)) continue
+
+    const names = cellsOf(line)
+    const header = headerFields(names)
+    if (header) {
+      const rows: string[][] = []
+      while (i + 1 < lines.length) {
+        const cells = cellsOf(lines[i + 1])
+        if (cells.length < 2) break
+        const label = matchField(cells.find(Boolean) ?? '')
+        if (label && !ITEM_FIELDS.has(label)) break // "Total<TAB>11800" footer
+        i++
+        if (!cells.every((c) => /^[-:=+]*$/.test(c))) rows.push(cells)
+      }
+      const recs = recordsFromRows(header, rows, names)
+      if (header.includes('number')) {
+        push()
+        docs.push(...recs)
+      } else {
+        for (const r of recs) {
+          cur.items.push(...r.items)
+          cur.review.push(...r.review)
+          cur.unmatched.push(...r.unmatched)
+          for (const [k, v] of Object.entries(r.fields) as [Field, string][]) cur.fields[k] ??= v
+        }
+      }
+      last = undefined
+      continue
+    }
+
+    const kv = splitLine(line.replace(/^\t+/, ''))
+    if (kv?.field) {
+      const { field, value } = kv
+      last = field
+      if (!value) continue
+      // A second invoice number, or a company line after one, starts the next document.
+      if (cur.fields.number && ((field === 'number' && cur.fields.number !== value) || (field === 'company' && cur.fields.company))) push()
+      if (ITEM_FIELDS.has(field)) {
+        const key = field as keyof RawItem
+        let item = cur.items.at(-1)
+        if (!item || (item[key] !== undefined && key !== 'taxPct')) cur.items.push((item = {}))
+        if (key === 'taxPct' && item.taxPct && item.taxPct !== value) {
+          cur.review.push(`More than one tax rate was given for a line: "${item.taxPct}" and "${value}". The first was kept.`)
+        } else item[key] = value
+      } else if (cur.fields[field] && cur.fields[field] !== value) {
+        cur.review.push(`${FIELD_LABELS[field]} appears twice: "${cur.fields[field]}" and "${value}". The first was kept.`)
+      } else cur.fields[field] = value
+      continue
+    }
+    // Continuation of a multi-line value.
+    if (!kv && last && ['description', 'customerAddress', 'notes'].includes(last)) {
+      const text = line.trim()
+      if (last === 'description') {
+        if (!cur.items.length) cur.items.push({})
+        const item = cur.items.at(-1)!
+        item.description = item.description ? `${item.description}\n${text}` : text
+      } else {
+        const k = last as 'customerAddress' | 'notes'
+        cur.fields[k] = cur.fields[k] ? `${cur.fields[k]}\n${text}` : text
+      }
+      continue
+    }
+    cur.unmatched.push(line.trim())
+    last = undefined
+  }
+  push()
+  return docs
+}
+
+/** Turns extracted text into document data. Gaps and doubts go to `review` instead of being guessed silently. */
+export function toDocData(p: Parsed, base: DocData): { data: DocData; review: string[] } {
+  const review = [...p.review]
+  const f = p.fields
+  const data: DocData = { ...base }
+  const number = (v: string | undefined, label: string, fallback: string) => {
+    if (v === undefined) return fallback
+    const d = toDecimal(v)
+    if (d) return d.toString()
+    review.push(`${label} "${v}" is not a number. Please correct it.`)
+    return v
+  }
+  const date = (v: string | undefined, label: string, fallback: string) => {
+    if (v === undefined) return fallback
+    const d = parseDate(v)
+    if (!d) { review.push(`${label} "${v}" is not a date I can read.`); return '' }
+    if (d.ambiguous) review.push(`${label} "${v}" could be day/month or month/day. It was read as day first: ${d.iso}. Please confirm.`)
+    return d.iso
+  }
+
+  if (f.docType) {
+    const t = DOC_TYPES.find((x) => x === f.docType!.toUpperCase())
+    if (t) data.docType = t
+    else review.push(`Document type "${f.docType}" is not one of: ${DOC_TYPES.join(', ')}.`)
+  }
+  if (f.number) data.number = f.number
+  data.date = date(f.date, 'Invoice date', base.date)
+  data.dueDate = date(f.dueDate, 'Due date', base.dueDate)
+  data.customerName = f.customerName ?? base.customerName
+  data.customerAddress = f.customerAddress ?? base.customerAddress
+  data.customerTaxId = f.customerTaxId ?? base.customerTaxId
+  data.notes = f.notes ?? base.notes
+  data.charges = number(f.charges, 'Extra charges', base.charges)
+  data.suppliedTotal = number(f.suppliedTotal, 'Total', '')
+
+  const amounts = [f.suppliedTotal, ...p.items.flatMap((i) => [i.rate, i.lineAmount])].join(' ')
+  if (f.currency) {
+    const c = f.currency.toUpperCase()
+    if (CURRENCIES.includes(c)) data.currency = c
+    else review.push(`Currency "${f.currency}" is not supported.`)
+  } else if (/₹|\bRs\b/i.test(amounts)) data.currency = 'INR'
+  else if (/€/.test(amounts)) data.currency = 'EUR'
+  else if (/£/.test(amounts)) data.currency = 'GBP'
+  else if (/\$/.test(amounts) && !['USD', 'CAD', 'AUD'].includes(base.currency)) {
+    review.push(`Amounts use "$", but the currency is ${base.currency}. Please choose the right currency.`)
+  }
+
+  if (p.items.length) {
+    const defaultTax = base.items[0]?.taxPct ?? '0'
+    const sharedTax = p.items.find((i) => i.taxPct)?.taxPct
+    data.items = p.items.map((i, n): Item => {
+      const line = `Line ${n + 1}`
+      const quantity = number(i.quantity, `${line} quantity`, '1')
+      let rate = number(i.rate, `${line} rate`, '')
+      const amount = i.lineAmount === undefined ? null : toDecimal(i.lineAmount)
+      const q = toDecimal(quantity)
+      const r = toDecimal(rate)
+      if (!rate && amount && q && !q.isZero()) {
+        rate = amount.div(q).toDecimalPlaces(4).toString()
+        review.push(`${line} has no rate. ${rate} was worked out from the amount. Please confirm.`)
+      } else if (amount && q && r && !i.discountPct && !q.times(r).toDecimalPlaces(2).equals(amount)) {
+        review.push(`${line}: quantity × rate is ${q.times(r).toFixed(2)}, but the data says ${amount.toFixed(2)}.`)
+      }
+      return {
+        description: i.description ?? '', quantity, rate,
+        discountPct: number(i.discountPct, `${line} discount`, '0'),
+        taxPct: number(i.taxPct ?? sharedTax, `${line} tax`, defaultTax),
+      }
+    })
+    if (sharedTax && p.items.some((i) => !i.taxPct)) review.push(`Tax ${sharedTax} was applied to lines without their own tax rate. Please confirm.`)
+    // Excel stores 18% as 0.18.
+    data.items.forEach((i, n) => {
+      const t = toDecimal(i.taxPct)
+      if (t && t.gt(0) && t.lt(1)) review.push(`Line ${n + 1} tax is ${i.taxPct}%. If you meant ${t.times(100)}%, please correct it.`)
+    })
+    if (sharedTax && data.taxMode === 'none' && data.items.some((i) => toDecimal(i.taxPct)?.gt(0))) data.taxMode = 'single'
+  }
+  if (f.discount) {
+    const pct = f.discount.trim().endsWith('%') ? toDecimal(f.discount) : null
+    if (pct) {
+      data.items = data.items.map((i) => ({ ...i, discountPct: pct.toString() }))
+      review.push(`Discount ${pct}% was applied to every line. Please confirm.`)
+    } else data.discount = number(f.discount, 'Discount', base.discount)
+  }
+  return { data, review }
+}
